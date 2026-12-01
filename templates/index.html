@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Real-Time Device Viewer</title>
+    <title>ADXL355 Viewer</title>
 
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 
@@ -107,7 +107,7 @@
 </head>
 
 <body>
-    <h1>DEPZ Accelerometer Signal</h1>
+    <h1>ADXL355 Accelerometer Signal</h1>
 
     <div class="controls">
         <button id="startButton" type="button">
@@ -240,14 +240,14 @@
                         x: {
                             type: "linear",
                             min: 0,
-                            max: 300,
+                            max: 500,
                             grid: { display: false },
                             title: {
                                 display: true,
                                 text: "Frequency (Hz)"
                             },
                             ticks: {
-                                stepSize: 50
+                                stepSize: 25
                             }
                         },
 
@@ -255,7 +255,7 @@
                             beginAtZero: true,
                             title: {
                                 display: true,
-                                text: "Magnitude (m/s²)"
+                                text: "Magnitude"
                             }
                         }
                     }

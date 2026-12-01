@@ -28,7 +28,7 @@ echo 1 | sudo tee scan_elements/in_timestamp_en
 # 3. Sampling frequency
 echo ""
 echo "Set sampling frequency"
-echo 1000 | sudo tee in_accel_sampling_frequency
+echo 2000 | sudo tee in_accel_sampling_frequency # 2000 ODR = 500Hz LPF corner
 
 # 4. Size the buffer and start capturing
 echo ""
@@ -41,7 +41,7 @@ echo 1 | sudo tee buffer/enable
 # 5. High pass filter to remove DC
 echo ""
 echo "Set high pass filter"
-echo 2.47 | sudo tee in_accel_filter_high_pass_3db_frequency
+echo 4.940000 | sudo tee in_accel_filter_high_pass_3db_frequency # ~ 1Hz
 
 # 6. Check sampling frequency
 echo ""

@@ -19,11 +19,11 @@ from waitress import serve
 IIO_DEV = Path("/sys/bus/iio/devices/iio:device0")
 IIO_NODE = "/dev/iio:device0"
 
-SAMPLE_RATE = 1000          # must match the sensor's sampling_frequency
+SAMPLE_RATE = 2000          # must match the sensor's sampling_frequency
 WINDOW_SECONDS = 2
 BUFFER_SIZE = SAMPLE_RATE * WINDOW_SECONDS
-SPECTRUM_POINTS = 300       # max spectrum bins sent to the browser
-SPECTRUM_MAX_HZ = 300       # upper frequency shown in the spectrum plot
+SPECTRUM_POINTS = 100       # max spectrum bins sent to the browser
+SPECTRUM_MAX_HZ = 500       # upper frequency shown in the spectrum plot
 READ_SCANS = 100            # scans requested per read()
 
 G = 9.80665
@@ -300,7 +300,7 @@ def analyse_total(sig, fs):
         "magnitudes": ps[:m].reshape(-1, step).max(axis=1).tolist(),
     }
 
-    valid = freqs >= 0.5                         # ignore drift below 0.5 Hz
+    valid = (freqs >= 1) & (freqs <= 500)        # 1-500Hz is within the filters
     if not valid.any():
         return result
 

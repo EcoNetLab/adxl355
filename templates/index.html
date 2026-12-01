@@ -91,7 +91,7 @@
             background-color: #f2f2f2;
         }
 
-        #analysisTable td:nth-child(-n+4):not(:first-child) {
+        #analysisTable td.num {
             text-align: right;
             font-family: monospace;
         }
@@ -133,7 +133,7 @@
 
     <div class="dashboard">
         <div class="chart-container">
-            <canvas id="signalChart"></canvas>
+            <canvas id="spectrumChart"></canvas>
         </div>
 
         <div class="analysis-container">
@@ -152,31 +152,37 @@
                 </thead>
                 <tbody>
                     <tr>
-                        <td>Frequency (F)</td>
-                        <td id="frequency-x">--</td>
-                        <td id="frequency-y">--</td>
-                        <td id="frequency-z">--</td>
+                        <td>Dominant frequency (F)</td>
+                        <td class="num" colspan="3" id="frequency">--</td>
                         <td>Hz</td>
                     </tr>
                     <tr>
-                        <td>Peak acceleration (A)</td>
-                        <td id="peak_g-x">--</td>
-                        <td id="peak_g-y">--</td>
-                        <td id="peak_g-z">--</td>
-                        <td>G</td>
-                    </tr>
-                    <tr>
-                        <td>Peak acceleration (A)</td>
-                        <td id="peak_ms2-x">--</td>
-                        <td id="peak_ms2-y">--</td>
-                        <td id="peak_ms2-z">--</td>
+                        <td>Largest acceleration (A)</td>
+                        <td class="num" id="extreme_ms2-x">--</td>
+                        <td class="num" id="extreme_ms2-y">--</td>
+                        <td class="num" id="extreme_ms2-z">--</td>
                         <td>m/s²</td>
                     </tr>
                     <tr>
+                        <td>Largest acceleration (A)</td>
+                        <td class="num" id="extreme_g-x">--</td>
+                        <td class="num" id="extreme_g-y">--</td>
+                        <td class="num" id="extreme_g-z">--</td>
+                        <td>G</td>
+                    </tr>
+                    <tr>
+                        <td>Total acceleration (max of |X|+|Y|+|Z|)</td>
+                        <td class="num" colspan="3" id="total_ms2">--</td>
+                        <td>m/s²</td>
+                    </tr>
+                    <tr>
+                        <td>Total acceleration (max of |X|+|Y|+|Z|)</td>
+                        <td class="num" colspan="3" id="total_g">--</td>
+                        <td>G</td>
+                    </tr>
+                    <tr>
                         <td>Peak displacement (X)</td>
-                        <td id="disp_mm-x">--</td>
-                        <td id="disp_mm-y">--</td>
-                        <td id="disp_mm-z">--</td>
+                        <td class="num" colspan="3" id="disp_mm">--</td>
                         <td>mm</td>
                     </tr>
                 </tbody>
@@ -185,6 +191,9 @@
     </div>
 
     <script>
+        const G = 9.80665;
+        const UPDATE_INTERVAL_MS = 2000;   // bar plot + table refresh
+
         const statusElement = document.getElementById("status");
         const recordingStatus =
             document.getElementById("recordingStatus");
@@ -194,58 +203,59 @@
         const downloadButton =
             document.getElementById("downloadButton");
 
-        const AXES = [
-            { key: "x", label: "X", color: "#d62728" },
-            { key: "y", label: "Y", color: "#2ca02c" },
-            { key: "z", label: "Z", color: "#1f77b4" }
-        ];
-
         const chart = new Chart(
-            document.getElementById("signalChart"),
+            document.getElementById("spectrumChart"),
             {
-                type: "line",
+                type: "bar",
 
                 data: {
-                    datasets: AXES.map(a => ({
-                        label: a.label,
+                    datasets: [{
+                        label: "Magnitude",
                         data: [],
-                        borderColor: a.color,
-                        borderWidth: 1.5,
-                        pointRadius: 0,
-                        tension: 0,
-                        fill: false
-                    }))
+                        backgroundColor: "#1f77b4",
+                        borderWidth: 0,
+                        barPercentage: 1.0,
+                        categoryPercentage: 1.0
+                    }]
                 },
 
                 options: {
                     responsive: true,
                     maintainAspectRatio: false,
                     animation: false,
-                    parsing: false,
+
+                    plugins: {
+                        legend: { display: false },
+                        tooltip: {
+                            callbacks: {
+                                title: items =>
+                                    `${items[0].parsed.x.toFixed(1)} Hz`,
+                                label: ctx =>
+                                    `${ctx.parsed.y.toPrecision(4)} m/s²`
+                            }
+                        }
+                    },
 
                     scales: {
                         x: {
                             type: "linear",
+                            min: 0,
+                            max: 300,
+                            grid: { display: false },
                             title: {
                                 display: true,
-                                text: "Actual time"
+                                text: "Frequency (Hz)"
                             },
                             ticks: {
-                                callback: value =>
-                                    new Date(value * 1000).toLocaleTimeString([], {
-                                        hour: "2-digit",
-                                        minute: "2-digit",
-                                        second: "2-digit"
-                                    })
+                                stepSize: 50
                             }
                         },
 
                         y: {
-                            min: -1,
-                            max: 1,
+                            beginAtZero: true,
                             title: {
                                 display: true,
-                                text: "Acceleration (g)"
+                                text: "Magnitude (m/s²)"
                             }
                         }
                     }
@@ -337,54 +347,61 @@
                 ? "--" : value.toFixed(digits);
         }
 
-        // The analysis is computed on the server from the full-rate data.
-        function updateAnalysisTable(analysis) {
-            const rows = [
-                { id: "frequency", digits: 3 },
-                { id: "peak_g",    digits: 4 },
-                { id: "peak_ms2",  digits: 4 },
-                { id: "disp_mm",   digits: 4 }
-            ];
-
-            for (const axis of AXES) {
-                const r = analysis ? analysis[axis.key] : null;
-                for (const row of rows) {
-                    document.getElementById(`${row.id}-${axis.key}`)
-                        .textContent = fmt(r ? r[row.id] : null, row.digits);
-                }
-            }
+        function setCell(id, text) {
+            document.getElementById(id).textContent = text;
         }
 
-        async function updateChart() {
+        const AXES = ["x", "y", "z"];
+
+        function toG(v) {
+            return (v === null || v === undefined) ? null : v / G;
+        }
+
+        // The analysis is computed on the server from the full-rate data.
+        function updateAnalysisTable(analysis) {
+            const a = analysis || {};
+            const extreme = a.extreme_ms2 || {};
+
+            for (const axis of AXES) {
+                setCell(`extreme_ms2-${axis}`, fmt(extreme[axis], 4));
+                setCell(`extreme_g-${axis}`, fmt(toG(extreme[axis]), 4));
+            }
+
+            setCell("frequency", fmt(a.frequency, 3));
+            setCell("total_ms2", fmt(a.total_max_ms2, 4));
+            setCell("total_g", fmt(toG(a.total_max_ms2), 4));
+            setCell("disp_mm", fmt(a.disp_mm, 4));
+        }
+
+        function updateSpectrum(analysis) {
+            const spectrum = analysis ? analysis.spectrum : null;
+
+            chart.data.datasets[0].data = spectrum
+                ? spectrum.frequencies.map((f, i) => ({
+                    x: f,
+                    y: spectrum.magnitudes[i]
+                }))
+                : [];
+
+            chart.update("none");
+        }
+
+        async function updateAnalysis() {
             try {
                 const result = await requestJSON("/api/data");
 
-                AXES.forEach((axis, i) => {
-                    chart.data.datasets[i].data =
-                        result.timestamps.map((t, j) => ({
-                            x: t,
-                            y: result[axis.key][j] / 9.80665
-                        }));
-                });
-
                 updateAnalysisTable(result.analysis);
+                updateSpectrum(result.analysis);
 
-                // Scroll the x-axis using the newest sample time rather
-                // than the browser clock, so a clock difference between
-                // this device and the Pi does not break the plot.
-                const n = result.timestamps.length;
-                if (n > 0) {
-                    const last = result.timestamps[n - 1];
-                    chart.options.scales.x.min = last - 10;
-                    chart.options.scales.x.max = last;
-                }
+                const bins = result.analysis && result.analysis.spectrum
+                    ? result.analysis.spectrum.frequencies.length : 0;
 
-                chart.update("none");
-
-                statusElement.textContent =
-                    `Points displayed: ${n} per axis` +
-                    ` | Acquisition: ${result.sample_rate} Hz` +
-                    ` | Display: ${result.display_rate} Hz`;
+                statusElement.textContent = result.analysis
+                    ? `Updated: ${new Date().toLocaleTimeString()}` +
+                      ` | Spectrum bins: ${bins}` +
+                      ` | Acquisition: ${result.sample_rate} Hz` +
+                      ` | Refresh: every ${UPDATE_INTERVAL_MS / 1000} s`
+                    : "Waiting for enough samples...";
 
             } catch (error) {
                 statusElement.textContent =
@@ -392,12 +409,13 @@
             }
         }
 
-        // Initialize the controls and live graph.
+        // Initialize the controls, spectrum and table.
         refreshRecordingState();
-        updateChart();
+        updateAnalysis();
 
-        setInterval(updateChart, 100);
+        setInterval(updateAnalysis, UPDATE_INTERVAL_MS);
         setInterval(refreshRecordingState, 1000);
     </script>
 </body>
 </html>
+

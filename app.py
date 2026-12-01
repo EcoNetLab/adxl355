@@ -26,6 +26,8 @@ BUFFER_SIZE = SAMPLE_RATE * WINDOW_SECONDS
 DISPLAY_POINTS = 500        # points per axis sent to the browser
 READ_SCANS = 100            # scans requested per read()
 
+SPECTRUM_POINTS = 300      # max spectrum points sent to the browser
+
 G = 9.80665
 
 # One IIO scan: x, y, z (big-endian, 20 bits in 32, shifted by 4),
@@ -45,6 +47,7 @@ timestamps = deque(maxlen=BUFFER_SIZE)
 xs = deque(maxlen=BUFFER_SIZE)
 ys = deque(maxlen=BUFFER_SIZE)
 zs = deque(maxlen=BUFFER_SIZE)
+totals = deque(maxlen=BUFFER_SIZE)
 
 stats = {
     "samples": 0,
@@ -178,7 +181,7 @@ def decode(buf, scale, offset_ns):
     a = np.frombuffer(buf, dtype=SCAN_DTYPE)
     raw = (a["xyz"].astype(np.int32) >> 4) & 0xFFFFF
     raw = (raw ^ 0x80000) - 0x80000          # sign-extend from bit 19
-    xyz = raw * scale                        # m/s²
+    xyz = raw * scale                        # g
     t_ns = a["ts"] + offset_ns               # kernel clock -> Unix time
     return t_ns, xyz
 
@@ -232,12 +235,14 @@ def acquisition_loop():
             x = xyz[:, 0].tolist()
             y = xyz[:, 1].tolist()
             z = xyz[:, 2].tolist()
+            total = np.abs(xyz).sum(axis=1).tolist()
 
             with data_lock:
                 timestamps.extend(t_s)
                 xs.extend(x)
                 ys.extend(y)
                 zs.extend(z)
+                totals.extend(total)
                 stats["samples"] += n
                 stats["dropped"] += missed
 
@@ -266,20 +271,33 @@ def acquisition_loop():
 # Signal analysis (runs on the full-rate data)
 # --------------------------------------------------
 
-def analyse_axis(sig, fs):
-    """sig in m/s², fs in Hz."""
-    sig = sig - sig.mean()                       # remove DC (gravity/offset)
-    peak_ms2 = float((sig.max() - sig.min()) / 2)
+def analyse_total(sig, fs):
+    """sig = |x|+|y|+|z|, fs in Hz. Returns dominant frequency and spectrum."""
+    sig = sig - sig.mean()                       # remove DC
+    peak_g = float((sig.max() - sig.min()) / 2)
 
     result = {
         "frequency": None,
-        "peak_g": peak_ms2 / G,
-        "peak_ms2": peak_ms2,
+        "peak_g": peak_g,
+        "peak_ms2": peak_g * G,
         "disp_mm": None,
+        "spectrum": None,
     }
 
-    spec = np.abs(np.fft.rfft(sig * np.hanning(len(sig))))
+    window = np.hanning(len(sig))
+    # Scaled so magnitudes are amplitudes in the signal's own units
+    spec = np.abs(np.fft.rfft(sig * window)) * 2 / window.sum()
     freqs = np.fft.rfftfreq(len(sig), 1.0 / fs)
+
+    # Spectrum for plotting, reduced to at most SPECTRUM_POINTS bins.
+    # Max-pooling keeps narrow peaks visible.
+    step = max(1, int(np.ceil(len(freqs) / SPECTRUM_POINTS)))
+    m = (len(freqs) // step) * step
+    result["spectrum"] = {
+        "frequencies": freqs[:m].reshape(-1, step)[:, 0].tolist(),
+        "magnitudes": spec[:m].reshape(-1, step).max(axis=1).tolist(),
+    }
+
     valid = freqs >= 0.5                         # ignore drift below 0.5 Hz
     if not valid.any():
         return result
@@ -296,7 +314,7 @@ def analyse_axis(sig, fs):
     if f > 0:
         result["frequency"] = float(f)
         result["disp_mm"] = float(
-            peak_ms2 / (2 * np.pi * f) ** 2 * 1000
+            peak_g * G / (2 * np.pi * f) ** 2 * 1000
         )
     return result
 
@@ -317,18 +335,15 @@ def get_data():
         x = np.array(xs)
         y = np.array(ys)
         z = np.array(zs)
+        total = np.array(totals)
 
     mask = t >= time.time() - WINDOW_SECONDS
-    t, x, y, z = t[mask], x[mask], y[mask], z[mask]
+    t, x, y, z, total = t[mask], x[mask], y[mask], z[mask], total[mask]
 
     analysis = None
     if len(t) > 256 and t[-1] > t[0]:
         fs = (len(t) - 1) / (t[-1] - t[0])       # measured, not assumed
-        analysis = {
-            "x": analyse_axis(x, fs),
-            "y": analyse_axis(y, fs),
-            "z": analyse_axis(z, fs),
-        }
+        analysis = analyse_total(total, fs)
 
     step = max(1, len(t) // DISPLAY_POINTS)
 
@@ -337,11 +352,11 @@ def get_data():
         "x": x[::step].tolist(),
         "y": y[::step].tolist(),
         "z": z[::step].tolist(),
+        "total": total[::step].tolist(),
         "analysis": analysis,
         "sample_rate": SAMPLE_RATE,
         "display_rate": DISPLAY_RATE,
     })
-
 
 @app.route("/api/stats")
 def get_stats():

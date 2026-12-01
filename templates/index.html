@@ -183,7 +183,7 @@
                     <tr>
                         <td>Peak displacement (X)</td>
                         <td class="num" colspan="3" id="disp_mm">--</td>
-                        <td>mm</td>
+                        <td>µm</td>
                     </tr>
                 </tbody>
             </table>
@@ -335,7 +335,7 @@
                 recordingStatus.textContent =
                     "Could not stop recording: " + error.message;
                 await refreshRecordingState();
-            }
+	            }
         });
 
         downloadButton.addEventListener("click", () => {
@@ -363,14 +363,14 @@
             const extreme = a.extreme_ms2 || {};
 
             for (const axis of AXES) {
-                setCell(`extreme_ms2-${axis}`, fmt(extreme[axis], 4));
-                setCell(`extreme_g-${axis}`, fmt(toG(extreme[axis]), 4));
+                setCell(`extreme_ms2-${axis}`, fmt(extreme[axis], 3));
+                setCell(`extreme_g-${axis}`, fmt(toG(extreme[axis]), 3));
             }
 
-            setCell("frequency", fmt(a.frequency, 3));
-            setCell("total_ms2", fmt(a.total_max_ms2, 4));
-            setCell("total_g", fmt(toG(a.total_max_ms2), 4));
-            setCell("disp_mm", fmt(a.disp_mm, 4));
+            setCell("frequency", fmt(a.frequency, 1));
+            setCell("total_ms2", fmt(a.total_max_ms2, 3));
+            setCell("total_g", fmt(toG(a.total_max_ms2), 3));
+            setCell("disp_mm", fmt(a.disp_mm == null ? null : a.disp_mm * 1000, 3));
         }
 
         function updateSpectrum(analysis) {

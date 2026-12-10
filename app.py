@@ -19,7 +19,7 @@ from waitress import serve
 IIO_DEV = Path("/sys/bus/iio/devices/iio:device0")
 IIO_NODE = "/dev/iio:device0"
 
-SAMPLE_RATE = 1000          # must match the sensor's sampling_frequency
+SAMPLE_RATE = 2000          # must match the sensor's sampling_frequency
 DISPLAY_RATE = 10           # browser refresh rate (Hz), informational
 WINDOW_SECONDS = 10
 BUFFER_SIZE = SAMPLE_RATE * WINDOW_SECONDS
@@ -123,7 +123,15 @@ def start_recording():
         )
 
         csv_writer = csv.writer(recording_file)
-        csv_writer.writerow(["timestamp_utc", "x_m_s2", "y_m_s2", "z_m_s2"])
+        freqs = np.fft.rfftfreq(SAMPLE_RATE, 1.0 / SAMPLE_RATE)
+        header = (
+            ["timestamp_utc"]
+            + [f"x_{f:.0f}Hz" for f in freqs]
+            + [f"y_{f:.0f}Hz" for f in freqs]
+            + [f"z_{f:.0f}Hz" for f in freqs]
+            + ["max_x_ms2", "max_y_ms2", "max_z_ms2", "max_total_ms2"]
+        )
+        csv_writer.writerow(header)
         recording_file.flush()
 
         return jsonify({
@@ -197,7 +205,6 @@ def acquisition_loop():
 
     pending = b""
     last_ts = None
-    last_sync = time.monotonic()
     stats["started"] = time.monotonic()
     print(f"ADXL355 opened (timestamp clock: {clock}, scale: {scale})")
 
@@ -238,26 +245,68 @@ def acquisition_loop():
                 zs.extend(z)
                 stats["samples"] += n
                 stats["dropped"] += missed
-
-                if recording_file is not None:
-                    iso = np.datetime_as_string(
-                        t_ns.astype("datetime64[ns]"),
-                        unit="ms",
-                        timezone="UTC",
-                    )
-                    csv_writer.writerows(zip(iso, x, y, z))
-                    recording_file.flush()
-
-                    # Durable disk sync about once per second.
-                    if time.monotonic() - last_sync >= 1.0:
-                        os.fsync(recording_file.fileno())
-                        last_sync = time.monotonic()
     except Exception as exc:
         with data_lock:
             stats["error"] = f"Acquisition stopped: {exc}"
         raise
     finally:
         os.close(fd)
+
+
+# --------------------------------------------------
+# Recording analysis (1-second windows written to CSV)
+# --------------------------------------------------
+
+def recording_analysis_loop():
+    """Every 1 s, compute FFT spectrum and peak accelerations for the most
+    recent 1-second window and append one row to the active recording file."""
+    n = SAMPLE_RATE                                    # samples per window
+    hann = np.hanning(n)
+    scale = 2.0 / n                                    # one-sided amplitude
+
+    while not stop_event.wait(1.0):
+        with data_lock:
+            if csv_writer is None or len(xs) < n:
+                continue
+            x_win = np.array(list(xs))[-n:]
+            y_win = np.array(list(ys))[-n:]
+            z_win = np.array(list(zs))[-n:]
+            t_last = timestamps[-1]
+
+        timestamp_utc = datetime.utcfromtimestamp(t_last).strftime(
+            "%Y-%m-%dT%H:%M:%S.%f"
+        )[:-3] + "Z"
+
+        # Remove DC (gravity / sensor offset) before computing anything.
+        x_ac = x_win - x_win.mean()
+        y_ac = y_win - y_win.mean()
+        z_ac = z_win - z_win.mean()
+
+        spec_x = np.abs(np.fft.rfft(x_ac * hann)) * scale
+        spec_y = np.abs(np.fft.rfft(y_ac * hann)) * scale
+        spec_z = np.abs(np.fft.rfft(z_ac * hann)) * scale
+
+        max_x = float(np.max(np.abs(x_ac)))
+        max_y = float(np.max(np.abs(y_ac)))
+        max_z = float(np.max(np.abs(z_ac)))
+        # Correct total peak: compute the vector magnitude at every sample,
+        # then take the maximum — not sqrt(max_x² + max_y² + max_z²), which
+        # would combine per-axis peaks that may not be simultaneous.
+        max_total = float(np.max(np.sqrt(x_ac**2 + y_ac**2 + z_ac**2)))
+
+        row = (
+            [timestamp_utc]
+            + spec_x.tolist()
+            + spec_y.tolist()
+            + spec_z.tolist()
+            + [max_x, max_y, max_z, max_total]
+        )
+
+        with data_lock:
+            if csv_writer is not None:
+                csv_writer.writerow(row)
+                recording_file.flush()
+                os.fsync(recording_file.fileno())
 
 
 # --------------------------------------------------
@@ -429,6 +478,12 @@ if __name__ == "__main__":
     )
     acquisition_thread.start()
 
+    analysis_thread = threading.Thread(
+        target=recording_analysis_loop,
+        daemon=True,
+    )
+    analysis_thread.start()
+
     print("Starting Device Viewer...")
     print("Listening on http://0.0.0.0:8080")
 
@@ -446,6 +501,7 @@ if __name__ == "__main__":
     finally:
         stop_event.set()
         acquisition_thread.join(timeout=2)
+        analysis_thread.join(timeout=2)
 
         with data_lock:
             if recording_file is not None:

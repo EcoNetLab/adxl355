@@ -335,25 +335,19 @@ def analyse_total(sig, fs):
     # bins for the browser. Max-pooling keeps narrow peaks visible.
     plot = freqs <= SPECTRUM_MAX_HZ
     pf, ps = freqs[plot], spec[plot]
-    step = max(1, int(np.ceil(len(pf) / SPECTRUM_POINTS)))
+    step = max(1, len(pf) // SPECTRUM_POINTS)
     m = (len(pf) // step) * step
     result["spectrum"] = {
         "frequencies": pf[:m].reshape(-1, step)[:, 0].tolist(),
         "magnitudes": ps[:m].reshape(-1, step).max(axis=1).tolist(),
     }
 
-    valid = (freqs >= 10) & (freqs <= 500)       # stay above the 4.94 Hz HPF corner
+    valid = (freqs >= 5) & (freqs <= 500)
     if not valid.any():
         return result
 
     k = int(np.argmax(np.where(valid, spec, 0)))
-    kf = float(k)
-    if 0 < k < len(spec) - 1 and spec[k] > 0:    # parabolic interpolation
-        a, b, c = (np.log(spec[k + i] + 1e-12) for i in (-1, 0, 1))
-        denom = a - 2 * b + c
-        if denom != 0:
-            kf = k + 0.5 * (a - c) / denom
-    f = kf * fs / len(sig)
+    f = k * fs / len(sig)
 
     if f > 0:
         result["frequency"] = float(f)

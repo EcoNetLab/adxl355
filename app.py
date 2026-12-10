@@ -5,7 +5,7 @@ import threading
 import csv
 
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -20,10 +20,11 @@ IIO_DEV = Path("/sys/bus/iio/devices/iio:device0")
 IIO_NODE = "/dev/iio:device0"
 
 SAMPLE_RATE = 2000          # must match the sensor's sampling_frequency
-DISPLAY_RATE = 10           # browser refresh rate (Hz), informational
-WINDOW_SECONDS = 10
+WINDOW_SECONDS = 2
 BUFFER_SIZE = SAMPLE_RATE * WINDOW_SECONDS
-BUCKET_S = 0.02             # chart bucket width: 20 ms -> 500 buckets/window
+SPECTRUM_POINTS = 100       # max spectrum bins sent to the browser
+SPECTRUM_MAX_HZ = 500       # upper frequency shown in the spectrum plot
+BUCKET_S = 0.02             # chart bucket width in seconds (20 ms)
 READ_SCANS = 100            # scans requested per read()
 
 G = 9.80665
@@ -40,11 +41,12 @@ os.makedirs(RECORDINGS_DIR, exist_ok=True)
 
 app = Flask(__name__)
 
-# Live graph buffers
+# Live buffers. All accelerations are in m/s² (IIO in_accel_scale).
 timestamps = deque(maxlen=BUFFER_SIZE)
 xs = deque(maxlen=BUFFER_SIZE)
 ys = deque(maxlen=BUFFER_SIZE)
 zs = deque(maxlen=BUFFER_SIZE)
+totals = deque(maxlen=BUFFER_SIZE)       # vector magnitude sqrt(x²+y²+z²)
 
 stats = {
     "samples": 0,
@@ -150,18 +152,16 @@ def stop_recording():
                 "error": "No recording is active.",
                 **get_recording_status(),
             }), 400
-
-        recording_file.flush()
-        os.fsync(recording_file.fileno())
-        recording_file.close()
-
+        f = recording_file
         recording_file = None
         csv_writer = None
+        status = get_recording_status()
 
-        return jsonify({
-            "message": "Recording stopped and saved.",
-            **get_recording_status(),
-        })
+    f.flush()
+    os.fsync(f.fileno())
+    f.close()
+
+    return jsonify({"message": "Recording stopped and saved.", **status})
 
 
 # --------------------------------------------------
@@ -237,12 +237,14 @@ def acquisition_loop():
             x = xyz[:, 0].tolist()
             y = xyz[:, 1].tolist()
             z = xyz[:, 2].tolist()
+            total = np.linalg.norm(xyz, axis=1).tolist()
 
             with data_lock:
                 timestamps.extend(t_s)
                 xs.extend(x)
                 ys.extend(y)
                 zs.extend(z)
+                totals.extend(total)
                 stats["samples"] += n
                 stats["dropped"] += missed
     except Exception as exc:
@@ -273,9 +275,10 @@ def recording_analysis_loop():
             z_win = np.array(list(zs))[-n:]
             t_last = timestamps[-1]
 
-        timestamp_utc = datetime.utcfromtimestamp(t_last).strftime(
-            "%Y-%m-%dT%H:%M:%S.%f"
-        )[:-3] + "Z"
+        timestamp_utc = (
+            datetime.fromtimestamp(t_last, tz=timezone.utc)
+            .strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        )
 
         # Remove DC (gravity / sensor offset) before computing anything.
         x_ac = x_win - x_win.mean()
@@ -313,21 +316,38 @@ def recording_analysis_loop():
 # Signal analysis (runs on the full-rate data)
 # --------------------------------------------------
 
-def analyse_axis(sig, fs):
-    """sig in m/s², fs in Hz."""
+def analyse_total(sig, fs):
+    """sig = sqrt(x²+y²+z²) in m/s², fs in Hz.
+
+    Returns the dominant frequency, the peak displacement and the
+    amplitude spectrum (frequencies in Hz, magnitudes in m/s²).
+    """
     sig = sig - sig.mean()                       # remove DC (gravity/offset)
-    peak_ms2 = float((sig.max() - sig.min()) / 2)
+    amplitude = float((sig.max() - sig.min()) / 2)       # m/s²
 
     result = {
         "frequency": None,
-        "peak_g": peak_ms2 / G,
-        "peak_ms2": peak_ms2,
         "disp_mm": None,
+        "spectrum": None,
     }
 
-    spec = np.abs(np.fft.rfft(sig * np.hanning(len(sig))))
+    window = np.hanning(len(sig))
+    # Scaled so magnitudes are amplitudes in the signal's own units.
+    spec = np.abs(np.fft.rfft(sig * window)) * 2 / window.sum()
     freqs = np.fft.rfftfreq(len(sig), 1.0 / fs)
-    valid = freqs >= 0.5                         # ignore drift below 0.5 Hz
+
+    # Keep only 0..SPECTRUM_MAX_HZ, reduced to at most SPECTRUM_POINTS
+    # bins for the browser. Max-pooling keeps narrow peaks visible.
+    plot = freqs <= SPECTRUM_MAX_HZ
+    pf, ps = freqs[plot], spec[plot]
+    step = max(1, int(np.ceil(len(pf) / SPECTRUM_POINTS)))
+    m = (len(pf) // step) * step
+    result["spectrum"] = {
+        "frequencies": pf[:m].reshape(-1, step)[:, 0].tolist(),
+        "magnitudes": ps[:m].reshape(-1, step).max(axis=1).tolist(),
+    }
+
+    valid = (freqs >= 10) & (freqs <= 500)       # stay above the 4.94 Hz HPF corner
     if not valid.any():
         return result
 
@@ -343,7 +363,7 @@ def analyse_axis(sig, fs):
     if f > 0:
         result["frequency"] = float(f)
         result["disp_mm"] = float(
-            peak_ms2 / (2 * np.pi * f) ** 2 * 1000
+            amplitude / (2 * np.pi * f) ** 2 * 1000
         )
     return result
 
@@ -396,6 +416,7 @@ def get_data():
         x = np.array(xs)
         y = np.array(ys)
         z = np.array(zs)
+        total = np.array(totals)
 
     # Window starts on a bucket boundary so the oldest bucket is stable.
     cutoff = (np.floor((time.time() - WINDOW_SECONDS) / BUCKET_S) + 1) * BUCKET_S
@@ -405,11 +426,12 @@ def get_data():
     analysis = None
     if len(t) > 256 and t[-1] > t[0]:
         fs = (len(t) - 1) / (t[-1] - t[0])       # measured, not assumed
-        analysis = {
-            "x": analyse_axis(x, fs),
-            "y": analyse_axis(y, fs),
-            "z": analyse_axis(z, fs),
+        analysis = analyse_total(total[mask], fs)
+        analysis["extreme_ms2"] = {
+            ax: float(v.min() if abs(v.min()) > abs(v.max()) else v.max())
+            for ax, v in zip("xyz", [x, y, z])
         }
+        analysis["total_max_ms2"] = float(total[mask].max())
 
     plot_t, (px, py, pz) = decimate_minmax(t, [x, y, z])
 
@@ -420,7 +442,6 @@ def get_data():
         "z": pz,
         "analysis": analysis,
         "sample_rate": SAMPLE_RATE,
-        "display_rate": DISPLAY_RATE,
     })
 
 
@@ -508,3 +529,4 @@ if __name__ == "__main__":
                 recording_file.flush()
                 os.fsync(recording_file.fileno())
                 recording_file.close()
+

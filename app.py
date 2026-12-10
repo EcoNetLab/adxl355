@@ -126,6 +126,7 @@ def start_recording():
 
         csv_writer = csv.writer(recording_file)
         freqs = np.fft.rfftfreq(SAMPLE_RATE, 1.0 / SAMPLE_RATE)
+        freqs = freqs[freqs <= SPECTRUM_MAX_HZ]
         header = (
             ["timestamp_utc"]
             + [f"total_{f:.0f}Hz" for f in freqs]
@@ -284,7 +285,9 @@ def recording_analysis_loop():
         z_ac = z_win - z_win.mean()
 
         total_ac = np.sqrt(x_ac**2 + y_ac**2 + z_ac**2)
-        spec_total = np.abs(np.fft.rfft(total_ac * hann)) * scale
+        freqs = np.fft.rfftfreq(n, 1.0 / SAMPLE_RATE)
+        spec_full = np.abs(np.fft.rfft(total_ac * hann)) * scale
+        spec_total = spec_full[freqs <= SPECTRUM_MAX_HZ]
 
         max_x = float(np.max(np.abs(x_ac)))
         max_y = float(np.max(np.abs(y_ac)))

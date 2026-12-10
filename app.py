@@ -317,6 +317,9 @@ def analyse_total(sig, fs):
     Returns the dominant frequency, the peak displacement and the
     amplitude spectrum (frequencies in Hz, magnitudes in m/s²).
     """
+    # Use exactly SAMPLE_RATE samples so bin spacing = 1 Hz (integer frequencies).
+    sig = sig[-SAMPLE_RATE:]
+
     sig = sig - sig.mean()                       # remove DC (gravity/offset)
     amplitude = float((sig.max() - sig.min()) / 2)       # m/s²
 
@@ -326,10 +329,12 @@ def analyse_total(sig, fs):
         "spectrum": None,
     }
 
-    window = np.hanning(len(sig))
+    n = len(sig)
+    window = np.hanning(n)
     # Scaled so magnitudes are amplitudes in the signal's own units.
     spec = np.abs(np.fft.rfft(sig * window)) * 2 / window.sum()
-    freqs = np.fft.rfftfreq(len(sig), 1.0 / fs)
+    # d = 1/SAMPLE_RATE gives exact integer Hz bins regardless of measured fs.
+    freqs = np.fft.rfftfreq(n, 1.0 / SAMPLE_RATE)
 
     # Keep only 0..SPECTRUM_MAX_HZ, reduced to at most SPECTRUM_POINTS
     # bins for the browser. Max-pooling keeps narrow peaks visible.
@@ -347,7 +352,7 @@ def analyse_total(sig, fs):
         return result
 
     k = int(np.argmax(np.where(valid, spec, 0)))
-    f = k * fs / len(sig)
+    f = float(freqs[k])
 
     if f > 0:
         result["frequency"] = float(f)

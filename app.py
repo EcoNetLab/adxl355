@@ -128,9 +128,7 @@ def start_recording():
         freqs = np.fft.rfftfreq(SAMPLE_RATE, 1.0 / SAMPLE_RATE)
         header = (
             ["timestamp_utc"]
-            + [f"x_{f:.0f}Hz" for f in freqs]
-            + [f"y_{f:.0f}Hz" for f in freqs]
-            + [f"z_{f:.0f}Hz" for f in freqs]
+            + [f"total_{f:.0f}Hz" for f in freqs]
             + ["max_x_ms2", "max_y_ms2", "max_z_ms2", "max_total_ms2"]
         )
         csv_writer.writerow(header)
@@ -285,23 +283,17 @@ def recording_analysis_loop():
         y_ac = y_win - y_win.mean()
         z_ac = z_win - z_win.mean()
 
-        spec_x = np.abs(np.fft.rfft(x_ac * hann)) * scale
-        spec_y = np.abs(np.fft.rfft(y_ac * hann)) * scale
-        spec_z = np.abs(np.fft.rfft(z_ac * hann)) * scale
+        total_ac = np.sqrt(x_ac**2 + y_ac**2 + z_ac**2)
+        spec_total = np.abs(np.fft.rfft(total_ac * hann)) * scale
 
         max_x = float(np.max(np.abs(x_ac)))
         max_y = float(np.max(np.abs(y_ac)))
         max_z = float(np.max(np.abs(z_ac)))
-        # Correct total peak: compute the vector magnitude at every sample,
-        # then take the maximum — not sqrt(max_x² + max_y² + max_z²), which
-        # would combine per-axis peaks that may not be simultaneous.
-        max_total = float(np.max(np.sqrt(x_ac**2 + y_ac**2 + z_ac**2)))
+        max_total = float(np.max(total_ac))
 
         row = (
             [timestamp_utc]
-            + spec_x.tolist()
-            + spec_y.tolist()
-            + spec_z.tolist()
+            + spec_total.tolist()
             + [max_x, max_y, max_z, max_total]
         )
 

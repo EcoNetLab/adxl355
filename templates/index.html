@@ -485,6 +485,9 @@
         const windowControls = document.getElementById("windowControls");
         let lastRaw = null;
         let sampleRate = 0;
+        // Read by the chart on every redraw (a function, not a value, so
+        // Chart.js cannot keep a stale cached radius).
+        let dotRadius = 0;
 
         const timeChart = new Chart(
             document.getElementById("timeChart"),
@@ -499,7 +502,7 @@
                             borderColor: AXIS_COLORS[axis],
                             backgroundColor: AXIS_COLORS[axis],
                             borderWidth: 1.5,
-                            pointRadius: 0
+                            pointRadius: () => dotRadius
                         })),
                         {
                             label: "Sine fit",
@@ -686,6 +689,8 @@
             const n = last - first + 1;
             const toMs = tt => (tt - origin) * 1000;
 
+            dotRadius = n <= DOTS_MAX_POINTS ? 2 : 0;
+
             let limit = 0;
             AXES.forEach((axis, i) => {
                 if (!settings.axes.includes(axis)) return;
@@ -695,7 +700,6 @@
                     limit = Math.max(limit, Math.abs(raw[axis][j]));
                 }
                 datasets[i].data = pts;
-                datasets[i].pointRadius = n <= DOTS_MAX_POINTS ? 2 : 0;
             });
 
             if (trigger) {

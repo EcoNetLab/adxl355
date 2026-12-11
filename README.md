@@ -61,7 +61,7 @@ Each row summarises one window of data:
 | Column | Unit | Meaning |
 |---|---|---|
 | `timestamp_utc` | ISO 8601, UTC, ms | Timestamp of the **last** sample in the window |
-| `total_0Hz` … `total_500Hz` | m/s² | Amplitude spectrum of the total acceleration √(x²+y²+z²), one column per 1 Hz |
+| `total_0Hz` … `total_500Hz` | m/s² | Combined amplitude spectrum of the three axes, √(Sx²+Sy²+Sz²), one column per 1 Hz (see below) |
 | `max_x_ms2`, `max_y_ms2`, `max_z_ms2` | m/s² | Peak \|acceleration\| per axis, after subtracting the axis mean over the window |
 | `max_total_ms2` | m/s² | Peak total acceleration in the window |
 
@@ -76,8 +76,13 @@ Each row summarises one window of data:
 ## Spectrum
 
 - FFT over exactly 2000 samples, so frequency bins are exactly 1 Hz apart (0, 1, 2 … 500 Hz). There is no zero-padding and no interpolation.
-- The mean is removed and a Hann window is applied. Magnitudes are scaled so that a sine of amplitude A m/s² reads as A at its frequency.
+- Each axis is analysed separately: the mean is removed and a Hann window is applied. Magnitudes are scaled so that a sine of amplitude A m/s² reads as A at its frequency.
+- The three axis spectra are combined per frequency as √(Sx²+Sy²+Sz²). A sine on any one axis therefore appears at its own frequency with its own amplitude; vibration on several axes at the same frequency combines into the amplitude of the overall motion.
+- The combined value ignores phase between axes. It equals the peak acceleration at that frequency only when the axes move in phase (motion along a straight line). For elliptical motion the true peak lies between combined/√2 and combined, e.g. x = 0.3 cos, y = 0.4 sin gives 0.5 although the peak is 0.4; for circular motion it overstates the peak by √2. It is always the correct energy measure: (combined)²/2 is the mean-square acceleration at that frequency, independent of how the sensor is mounted. The displacement in the web interface inherits the same limit.
+- The spectrum is deliberately **not** computed from the magnitude √(x²+y²+z²): with gravity removed by the sensor's high-pass filter, the magnitude of a single-axis sine is a rectified sine, whose main component is at twice the true frequency.
 - A tone falling between two bins is split across them and reads up to ~15% low.
 - Frequency labels assume the sensor runs at exactly 2000 Hz; a deviation in the real sampling rate shifts all frequencies proportionally.
 - The spectrum in the CSV is identical to the one shown live in the web interface.
-- Recordings made with versions up to and including commit `75e7808` have spectrum values about half as large and a non-zero `total_0Hz`.
+- Older recordings are not directly comparable:
+  - up to and including commit `75e7808`: spectrum of the magnitude √(x²+y²+z²), values about half as large, non-zero `total_0Hz`;
+  - from `9f74020` up to and including `611d098`: spectrum of the magnitude √(x²+y²+z²). A vibration along a single axis appears at **twice** its true frequency.

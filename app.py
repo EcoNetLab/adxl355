@@ -278,12 +278,25 @@ def amplitude_spectrum(sig):
     return sig, spec
 
 
+def vector_spectrum(x, y, z):
+    """Combined amplitude spectrum of the three axes, sqrt(Sx² + Sy² + Sz²).
+
+    Each axis is analysed separately and the amplitudes are combined per
+    frequency. A sine of amplitude A at f on any axis gives A at f. (The
+    spectrum of the magnitude sqrt(x²+y²+z²) would not: with gravity
+    removed by the sensor's high-pass filter, a single-axis sine becomes
+    a rectified sine whose main component is at 2f.)
+    """
+    specs = [amplitude_spectrum(a)[1] for a in (x, y, z)]
+    return np.sqrt(sum(sp ** 2 for sp in specs))
+
+
 # --------------------------------------------------
 # Recording analysis (1-second windows written to CSV)
 # --------------------------------------------------
 
 def recording_analysis_loop():
-    """Every 1 s, compute the total-acceleration spectrum and peak
+    """Every 1 s, compute the combined x/y/z spectrum and peak
     accelerations for the most recent 1-second window and append one row
     to the active recording file. Uses the same spectrum as the live view."""
     n = SPECTRUM_N
@@ -303,7 +316,7 @@ def recording_analysis_loop():
             .strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
         )
 
-        _, spec = amplitude_spectrum(total_win)
+        spec = vector_spectrum(x_win, y_win, z_win)
         spec_total = spec[SPECTRUM_FREQS <= SPECTRUM_MAX_HZ]
 
         # Peak |acceleration| per axis after removing DC (gravity/offset).
@@ -329,15 +342,15 @@ def recording_analysis_loop():
 # Signal analysis (runs on the full-rate data)
 # --------------------------------------------------
 
-def analyse_total(sig, fs):
-    """sig = sqrt(x²+y²+z²) in m/s², fs in Hz.
+def analyse_vector(x, y, z):
+    """x, y, z in m/s².
 
-    Returns the dominant frequency, the peak displacement and the
-    amplitude spectrum (frequencies in Hz, magnitudes in m/s²).
+    Returns the dominant frequency, the peak displacement at that
+    frequency and the combined amplitude spectrum (frequencies in Hz,
+    magnitudes in m/s²).
     """
-    sig, spec = amplitude_spectrum(sig)
+    spec = vector_spectrum(x, y, z)
     freqs = SPECTRUM_FREQS
-    amplitude = float((sig.max() - sig.min()) / 2)       # m/s²
 
     result = {
         "frequency": None,
@@ -364,6 +377,8 @@ def analyse_total(sig, fs):
     f = float(freqs[k])
 
     if f > 0:
+        # Displacement amplitude of the sinusoid at f: A / (2πf)².
+        amplitude = float(spec[k])                       # m/s²
         result["frequency"] = float(f)
         result["disp_mm"] = float(
             amplitude / (2 * np.pi * f) ** 2 * 1000
@@ -427,9 +442,8 @@ def get_data():
     t, x, y, z = t[mask], x[mask], y[mask], z[mask]
 
     analysis = None
-    if len(t) >= SPECTRUM_N and t[-1] > t[0]:
-        fs = (len(t) - 1) / (t[-1] - t[0])       # measured, not assumed
-        analysis = analyse_total(total[mask], fs)
+    if len(t) >= SPECTRUM_N:
+        analysis = analyse_vector(x, y, z)
         analysis["extreme_ms2"] = {
             ax: float(v.min() if abs(v.min()) > abs(v.max()) else v.max())
             for ax, v in zip("xyz", [x, y, z])

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-Raspberry Pi web application for real-time vibration analysis and CSV recording of ADXL355 triaxial accelerometer data. The sensor is accessed via Linux IIO kernel drivers over SPI; raw binary frames are read from `/dev/iio:device0`. The UI shows the amplitude spectrum of the total acceleration plus a summary table (dominant frequency, displacement, peak accelerations).
+Raspberry Pi web application for real-time vibration analysis and CSV recording of ADXL355 triaxial accelerometer data. The sensor is accessed via Linux IIO kernel drivers over SPI; raw binary frames are read from `/dev/iio:device0`. The UI shows the combined x/y/z amplitude spectrum, a raw x/y/z waveform chart and a summary table (dominant frequency, displacement, peak accelerations).
 
 ## Running the app
 
@@ -24,10 +24,10 @@ The app requires a live ADXL355 with the IIO buffer configured and running (see 
 /dev/iio:device0 → acquisition_loop()        [thread]
                  → deques: timestamps, xs, ys, zs, totals   [shared, guarded by data_lock]
                  ├→ recording_analysis_loop() [thread, every 1 s] → CSV row (if recording)
-                 └→ GET /api/data → analyse_total() + decimate_minmax() → browser (every 2 s)
+                 └→ GET /api/data → analyse_vector() + raw last-second x/y/z → browser (every 2 s)
 ```
 
-`totals` is the vector magnitude `sqrt(x²+y²+z²)` per sample. All accelerations are in m/s² (`in_accel_scale`).
+`totals` is the vector magnitude `sqrt(x²+y²+z²)` per sample, used only for the peak-total values. All accelerations are in m/s² (`in_accel_scale`).
 
 **IIO scan format** (`SCAN_DTYPE`): 24-byte struct — 3 × big-endian int32 (XYZ raw, 20-bit value left-shifted by 4), 4 bytes padding, 1 × little-endian int64 timestamp in ns. `decode()` shifts right by 4 and sign-extends from bit 19. Dropped samples are counted from timestamp gaps.
 
@@ -35,8 +35,9 @@ The app requires a live ADXL355 with the IIO buffer configured and running (see 
 
 ### Signal analysis
 
-- **`amplitude_spectrum()`** is the single spectrum implementation, used by both the live view and the recording so their values agree. It takes the last `SPECTRUM_N` (= `SAMPLE_RATE`, 1 s) samples of `totals`, so bins are exactly 1 Hz (`SPECTRUM_FREQS`, no interpolation). It removes the mean, applies a Hann window and scales by `2 / window.sum()`, so a sine of amplitude A reads as A m/s². Don't add a second FFT path.
-- **Live (`analyse_total`)**: needs at least `SPECTRUM_N` samples. It cuts the spectrum at `SPECTRUM_MAX_HZ` and max-pools to at most `SPECTRUM_POINTS` bins. The dominant frequency is searched in 5–500 Hz; displacement = amplitude / (2πf)² in mm.
+- **`amplitude_spectrum(sig)`** is the single FFT implementation. It takes the last `SPECTRUM_N` (= `SAMPLE_RATE`, 1 s) samples, so bins are exactly 1 Hz (`SPECTRUM_FREQS`, no interpolation). It removes the mean, applies a Hann window and scales by `2 / window.sum()`, so a sine of amplitude A reads as A m/s². Don't add a second FFT path.
+- **`vector_spectrum(x, y, z)`** = √(Sx²+Sy²+Sz²) of the per-axis spectra. It is used by both the live view and the recording, so their values agree. **Never take the spectrum of the magnitude `totals`**: the sensor's high-pass filter removes gravity, so |a| of a single-axis sine is a rectified sine and its peak is at 2f.
+- **Live (`analyse_vector`)**: needs at least `SPECTRUM_N` samples. It cuts the spectrum at `SPECTRUM_MAX_HZ` and max-pools to at most `SPECTRUM_POINTS` bins. The dominant frequency is the largest peak in 5–500 Hz; displacement = A / (2πf)² in mm, with A the spectrum amplitude at that peak.
 - **Recording (`recording_analysis_loop`)**: once per second, writes the same spectrum (0–`SPECTRUM_MAX_HZ`) plus peak |acceleration| per axis (after subtracting each axis's mean) and the peak total.
 
 ### Key constants (`app.py`)

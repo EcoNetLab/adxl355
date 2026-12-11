@@ -4,48 +4,74 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-Raspberry Pi web application for real-time visualization and CSV recording of ADXL355 triaxial accelerometer data. The sensor is accessed via Linux IIO kernel drivers over SPI; raw binary frames are read from `/dev/iio:device0`.
+Raspberry Pi web application for real-time vibration analysis and CSV recording of ADXL355 triaxial accelerometer data. The sensor is accessed via Linux IIO kernel drivers over SPI; raw binary frames are read from `/dev/iio:device0`. The UI shows the amplitude spectrum of the total acceleration plus a summary table (dominant frequency, displacement, peak accelerations).
 
 ## Running the app
 
 ```bash
+./configure-adxl355.sh   # once per boot: trigger, channels, 2000 Hz ODR, ~5 Hz HPF, buffer enable
 pip install -r requirements.txt
-python app.py          # serves on http://0.0.0.0:8080
+python app.py            # waitress, serves on http://0.0.0.0:8080
 ```
 
-The app requires a live ADXL355 sensor with the IIO buffer configured and running (see README.md for the full hardware setup). On a machine without the sensor the acquisition thread will log an error but the web UI still loads.
+The app requires a live ADXL355 with the IIO buffer configured and running (see README.md for the device-tree overlay). On a machine without the sensor the acquisition thread stores an error in `stats["error"]` (visible at `/api/stats`) but the web UI still loads.
 
 ## Architecture
 
-### Data pipeline
+### Threads and data flow
 
 ```
-/dev/iio:device0  →  acquisition_loop() [background thread]
-                  →  deques (timestamps, xs, ys, zs)  [shared state, data_lock]
-                  →  /api/data  →  browser (Chart.js, 10 Hz refresh)
-                               →  analyse_axis()  (FFT peak + displacement)
-                               →  decimate_minmax()  (min/max per 20 ms bucket)
+/dev/iio:device0 → acquisition_loop()        [thread]
+                 → deques: timestamps, xs, ys, zs, totals   [shared, guarded by data_lock]
+                 ├→ recording_analysis_loop() [thread, every 1 s] → CSV row (if recording)
+                 └→ GET /api/data → analyse_total() + decimate_minmax() → browser (every 2 s)
 ```
 
-**IIO scan format** (`SCAN_DTYPE`): 24-byte struct — 3 × big-endian int32 (XYZ raw, 20-bit value left-shifted by 4), 4 bytes padding, 1 × little-endian int64 timestamp in nanoseconds. The decode step arithmetic-shifts raw values right by 4 and sign-extends from bit 19.
+`totals` is the vector magnitude `sqrt(x²+y²+z²)` per sample. All accelerations are in m/s² (`in_accel_scale`).
 
-**Timestamp clock**: The kernel may use `realtime`, `boottime`, or `monotonic`. `clock_offset_ns()` computes the offset needed to convert IIO timestamps to Unix epoch nanoseconds.
+**IIO scan format** (`SCAN_DTYPE`): 24-byte struct — 3 × big-endian int32 (XYZ raw, 20-bit value left-shifted by 4), 4 bytes padding, 1 × little-endian int64 timestamp in ns. `decode()` shifts right by 4 and sign-extends from bit 19. Dropped samples are counted from timestamp gaps.
+
+**Timestamp clock**: `configure-adxl355.sh` sets `realtime`, but `clock_offset_ns()` also handles `boottime`/`monotonic` by computing the offset to Unix epoch.
+
+### Signal analysis
+
+- **Live (`analyse_total`)**: uses the last `SAMPLE_RATE` samples (1 s) so FFT bins are exactly 1 Hz (integer frequencies, no interpolation). DC removed, Hann window, one-sided amplitude scaling. Spectrum is cut at `SPECTRUM_MAX_HZ` and max-pooled to at most `SPECTRUM_POINTS` bins. Dominant frequency is searched in 5–500 Hz; displacement = amplitude / (2πf)² in mm.
+- **Recording (`recording_analysis_loop`)**: once per second, takes the last 1 s of x/y/z, removes the per-axis mean, computes the spectrum of the AC total magnitude and per-axis/total peak |acceleration|.
 
 ### Key constants (`app.py`)
 
 | Constant | Value | Purpose |
 |---|---|---|
-| `SAMPLE_RATE` | 1000 Hz | Must match `in_accel_sampling_frequency` on the device |
-| `WINDOW_SECONDS` | 10 s | Rolling deque size |
-| `BUCKET_S` | 0.02 s | Chart decimation bucket width (20 ms → ~500 buckets/window) |
-| `READ_SCANS` | 100 | Scans requested per `os.read()` call |
+| `SAMPLE_RATE` | 2000 Hz | Must match `in_accel_sampling_frequency` set by `configure-adxl355.sh` |
+| `WINDOW_SECONDS` | 2 s | Rolling deque length and `/api/data` window |
+| `SPECTRUM_POINTS` | 500 | Max spectrum bins sent to the browser |
+| `SPECTRUM_MAX_HZ` | 500 Hz | Upper frequency shown/recorded (ODR 2000 → 500 Hz LPF corner) |
+| `BUCKET_S` | 0.02 s | Time-series decimation bucket width |
+| `READ_SCANS` | 100 | Scans requested per `os.read()` (matches buffer watermark) |
 
 ### Recording
 
-Start/stop via `/api/recording/start` and `/api/recording/stop` (POST). CSV columns: `timestamp_utc, x_m_s2, y_m_s2, z_m_s2`. Files are written to `recordings/` next to `app.py`. An `fsync` is issued roughly once per second during active recording. Download via `/download`.
+Start/stop via `POST /api/recording/start` and `/api/recording/stop`; status at `/api/recording/status`. Files go to `recordings/` (created at startup, git-ignored), named `recording_YYYY-MM-DD_HH-MM-SS[_N].csv`.
+
+One row per second, not per sample. Columns: `timestamp_utc`, `total_0Hz` … `total_500Hz` (spectrum amplitudes in m/s²), `max_x_ms2`, `max_y_ms2`, `max_z_ms2`, `max_total_ms2`. Each row is flushed and `fsync`ed. `/download` serves the current or most recent recording.
+
+### Endpoints
+
+| Route | Purpose |
+|---|---|
+| `/` | UI |
+| `/api/data` | Analysis (spectrum, frequency, disp_mm, extreme_ms2, total_max_ms2) + decimated x/y/z time series |
+| `/api/stats` | Sample count, dropped samples, measured rate, acquisition error |
+| `/api/recording/{start,stop,status}` | Recording control |
+| `/download` | CSV download |
 
 ### Files
 
-- `app.py` — Flask app, acquisition thread, signal analysis, all REST endpoints
-- `read.py` — Standalone minimal reader script (not used by the web app)
-- `templates/index.html` — Single-page UI: Chart.js line chart + analysis table + recording controls; polls `/api/data` every 100 ms and `/api/recording/status` every 1 s
+- `app.py` — Flask app, acquisition and recording threads, signal analysis, all endpoints
+- `templates/index.html` — Single-page UI: Chart.js bar chart of the spectrum + analysis table + recording controls; polls `/api/data` every 2 s and `/api/recording/status` every 1 s
+- `configure-adxl355.sh` — IIO setup to run after every reboot (needs sudo); also prints the measured interrupt rate
+- `README.md` — Hardware/overlay setup
+
+### Planned
+
+- **Time-series plot of x/y/z**: the UI currently shows only the spectrum, but `/api/data` already returns decimated x/y/z (`timestamps`, `x`, `y`, `z`; min/max pairs per 20 ms bucket from `decimate_minmax`). Keep this part of the response — a future UI addition will plot it as a line chart alongside the spectrum.

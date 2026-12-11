@@ -125,8 +125,7 @@ def start_recording():
         )
 
         csv_writer = csv.writer(recording_file)
-        freqs = np.fft.rfftfreq(SAMPLE_RATE, 1.0 / SAMPLE_RATE)
-        freqs = freqs[freqs <= SPECTRUM_MAX_HZ]
+        freqs = SPECTRUM_FREQS[SPECTRUM_FREQS <= SPECTRUM_MAX_HZ]
         header = (
             ["timestamp_utc"]
             + [f"total_{f:.0f}Hz" for f in freqs]
@@ -255,23 +254,48 @@ def acquisition_loop():
 
 
 # --------------------------------------------------
+# Spectrum (shared by the live display and the recording)
+# --------------------------------------------------
+
+SPECTRUM_N = SAMPLE_RATE                           # 1 s window -> 1 Hz bins
+SPECTRUM_WINDOW = np.hanning(SPECTRUM_N)
+SPECTRUM_FREQS = np.fft.rfftfreq(SPECTRUM_N, 1.0 / SAMPLE_RATE)
+
+
+def amplitude_spectrum(sig):
+    """One-sided amplitude spectrum of the last SAMPLE_RATE samples of sig.
+
+    Removes DC, applies a Hann window and scales so magnitudes are
+    amplitudes in the signal's own units. Returns (demeaned signal,
+    spectrum); frequencies are SPECTRUM_FREQS (exact integer Hz).
+    """
+    sig = np.asarray(sig, dtype=float)[-SPECTRUM_N:]
+    sig = sig - sig.mean()                         # remove DC (gravity/offset)
+    spec = (
+        np.abs(np.fft.rfft(sig * SPECTRUM_WINDOW))
+        * 2 / SPECTRUM_WINDOW.sum()
+    )
+    return sig, spec
+
+
+# --------------------------------------------------
 # Recording analysis (1-second windows written to CSV)
 # --------------------------------------------------
 
 def recording_analysis_loop():
-    """Every 1 s, compute FFT spectrum and peak accelerations for the most
-    recent 1-second window and append one row to the active recording file."""
-    n = SAMPLE_RATE                                    # samples per window
-    hann = np.hanning(n)
-    scale = 2.0 / n                                    # one-sided amplitude
+    """Every 1 s, compute the total-acceleration spectrum and peak
+    accelerations for the most recent 1-second window and append one row
+    to the active recording file. Uses the same spectrum as the live view."""
+    n = SPECTRUM_N
 
     while not stop_event.wait(1.0):
         with data_lock:
-            if csv_writer is None or len(xs) < n:
+            if csv_writer is None or len(totals) < n:
                 continue
-            x_win = np.array(list(xs))[-n:]
-            y_win = np.array(list(ys))[-n:]
-            z_win = np.array(list(zs))[-n:]
+            x_win = np.array(xs)[-n:]
+            y_win = np.array(ys)[-n:]
+            z_win = np.array(zs)[-n:]
+            total_win = np.array(totals)[-n:]
             t_last = timestamps[-1]
 
         timestamp_utc = (
@@ -279,20 +303,14 @@ def recording_analysis_loop():
             .strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
         )
 
-        # Remove DC (gravity / sensor offset) before computing anything.
-        x_ac = x_win - x_win.mean()
-        y_ac = y_win - y_win.mean()
-        z_ac = z_win - z_win.mean()
+        _, spec = amplitude_spectrum(total_win)
+        spec_total = spec[SPECTRUM_FREQS <= SPECTRUM_MAX_HZ]
 
-        total_ac = np.sqrt(x_ac**2 + y_ac**2 + z_ac**2)
-        freqs = np.fft.rfftfreq(n, 1.0 / SAMPLE_RATE)
-        spec_full = np.abs(np.fft.rfft(total_ac * hann)) * scale
-        spec_total = spec_full[freqs <= SPECTRUM_MAX_HZ]
-
-        max_x = float(np.max(np.abs(x_ac)))
-        max_y = float(np.max(np.abs(y_ac)))
-        max_z = float(np.max(np.abs(z_ac)))
-        max_total = float(np.max(total_ac))
+        # Peak |acceleration| per axis after removing DC (gravity/offset).
+        max_x = float(np.max(np.abs(x_win - x_win.mean())))
+        max_y = float(np.max(np.abs(y_win - y_win.mean())))
+        max_z = float(np.max(np.abs(z_win - z_win.mean())))
+        max_total = float(np.max(total_win))
 
         row = (
             [timestamp_utc]
@@ -317,10 +335,8 @@ def analyse_total(sig, fs):
     Returns the dominant frequency, the peak displacement and the
     amplitude spectrum (frequencies in Hz, magnitudes in m/s²).
     """
-    # Use exactly SAMPLE_RATE samples so bin spacing = 1 Hz (integer frequencies).
-    sig = sig[-SAMPLE_RATE:]
-
-    sig = sig - sig.mean()                       # remove DC (gravity/offset)
+    sig, spec = amplitude_spectrum(sig)
+    freqs = SPECTRUM_FREQS
     amplitude = float((sig.max() - sig.min()) / 2)       # m/s²
 
     result = {
@@ -328,13 +344,6 @@ def analyse_total(sig, fs):
         "disp_mm": None,
         "spectrum": None,
     }
-
-    n = len(sig)
-    window = np.hanning(n)
-    # Scaled so magnitudes are amplitudes in the signal's own units.
-    spec = np.abs(np.fft.rfft(sig * window)) * 2 / window.sum()
-    # d = 1/SAMPLE_RATE gives exact integer Hz bins regardless of measured fs.
-    freqs = np.fft.rfftfreq(n, 1.0 / SAMPLE_RATE)
 
     # Keep only 0..SPECTRUM_MAX_HZ, reduced to at most SPECTRUM_POINTS
     # bins for the browser. Max-pooling keeps narrow peaks visible.
@@ -418,7 +427,7 @@ def get_data():
     t, x, y, z = t[mask], x[mask], y[mask], z[mask]
 
     analysis = None
-    if len(t) > 256 and t[-1] > t[0]:
+    if len(t) >= SPECTRUM_N and t[-1] > t[0]:
         fs = (len(t) - 1) / (t[-1] - t[0])       # measured, not assumed
         analysis = analyse_total(total[mask], fs)
         analysis["extreme_ms2"] = {

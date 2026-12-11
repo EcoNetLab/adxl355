@@ -49,3 +49,35 @@ Then compile with `sudo dtc -@ -I dts -O dtb -o /boot/firmware/overlays/adxl355-
 The best way to read accelerometer data is to set a trigger, which sends a signal to the DRDY pin and tells the raspberry to hold the data into a buffer and read it every 4.096 seconds.
 The accelerometer needs to be configured at every reboot.
 `configure-adxl355.sh` runs the configuration, set the trigger and buffer, and performs some sanity checks.
+
+# Recordings
+
+Recordings are started and stopped from the web interface and saved as CSV files in `recordings/`, named `recording_YYYY-MM-DD_HH-MM-SS.csv` (with `_1`, `_2`, … appended if that name already exists).
+
+## Columns
+
+Each row summarises one window of data:
+
+| Column | Unit | Meaning |
+|---|---|---|
+| `timestamp_utc` | ISO 8601, UTC, ms | Timestamp of the **last** sample in the window |
+| `total_0Hz` … `total_500Hz` | m/s² | Amplitude spectrum of the total acceleration √(x²+y²+z²), one column per 1 Hz |
+| `max_x_ms2`, `max_y_ms2`, `max_z_ms2` | m/s² | Peak \|acceleration\| per axis, after subtracting the axis mean over the window |
+| `max_total_ms2` | m/s² | Peak total acceleration in the window |
+
+## Analysis window
+
+- Each row is computed from the **last 2000 samples**, i.e. 1 second at 2000 Hz.
+- The timestamp marks the **end** of the window: a row stamped `12:00:02.137Z` covers approximately `12:00:01.137`–`12:00:02.137`.
+- Timestamps are not aligned to whole seconds.
+- A new row is written about once per second. The interval is slightly longer than 1 s (the loop waits 1 s after finishing each row), so a few milliseconds of data between consecutive windows are not analysed, and timestamps drift slowly over a long recording.
+- If the sensor drops samples, the 2000-sample window spans slightly more than 1 second.
+
+## Spectrum
+
+- FFT over exactly 2000 samples, so frequency bins are exactly 1 Hz apart (0, 1, 2 … 500 Hz). There is no zero-padding and no interpolation.
+- The mean is removed and a Hann window is applied. Magnitudes are scaled so that a sine of amplitude A m/s² reads as A at its frequency.
+- A tone falling between two bins is split across them and reads up to ~15% low.
+- Frequency labels assume the sensor runs at exactly 2000 Hz; a deviation in the real sampling rate shifts all frequencies proportionally.
+- The spectrum in the CSV is identical to the one shown live in the web interface.
+- Recordings made with versions up to and including commit `75e7808` have spectrum values about half as large and a non-zero `total_0Hz`.

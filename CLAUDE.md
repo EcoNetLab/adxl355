@@ -35,8 +35,9 @@ The app requires a live ADXL355 with the IIO buffer configured and running (see 
 
 ### Signal analysis
 
-- **Live (`analyse_total`)**: uses the last `SAMPLE_RATE` samples (1 s) so FFT bins are exactly 1 Hz (integer frequencies, no interpolation). DC removed, Hann window, one-sided amplitude scaling. Spectrum is cut at `SPECTRUM_MAX_HZ` and max-pooled to at most `SPECTRUM_POINTS` bins. Dominant frequency is searched in 5–500 Hz; displacement = amplitude / (2πf)² in mm.
-- **Recording (`recording_analysis_loop`)**: once per second, takes the last 1 s of x/y/z, removes the per-axis mean, computes the spectrum of the AC total magnitude and per-axis/total peak |acceleration|.
+- **`amplitude_spectrum()`** is the single spectrum implementation, used by both the live view and the recording so their values agree. It takes the last `SPECTRUM_N` (= `SAMPLE_RATE`, 1 s) samples of `totals`, so bins are exactly 1 Hz (`SPECTRUM_FREQS`, no interpolation). It removes the mean, applies a Hann window and scales by `2 / window.sum()`, so a sine of amplitude A reads as A m/s². Don't add a second FFT path.
+- **Live (`analyse_total`)**: needs at least `SPECTRUM_N` samples. It cuts the spectrum at `SPECTRUM_MAX_HZ` and max-pools to at most `SPECTRUM_POINTS` bins. The dominant frequency is searched in 5–500 Hz; displacement = amplitude / (2πf)² in mm.
+- **Recording (`recording_analysis_loop`)**: once per second, writes the same spectrum (0–`SPECTRUM_MAX_HZ`) plus peak |acceleration| per axis (after subtracting each axis's mean) and the peak total.
 
 ### Key constants (`app.py`)
 

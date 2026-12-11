@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-Raspberry Pi web application for real-time vibration analysis and CSV recording of ADXL355 triaxial accelerometer data. The sensor is accessed via Linux IIO kernel drivers over SPI; raw binary frames are read from `/dev/iio:device0`. The UI shows the combined x/y/z amplitude spectrum, a raw x/y/z waveform chart and a summary table (dominant frequency, displacement, peak accelerations).
+Raspberry Pi web application for real-time vibration analysis and CSV recording of ADXL355 triaxial accelerometer data. The sensor is accessed via Linux IIO kernel drivers over SPI; raw binary frames are read from `/dev/iio:device0`. The UI shows the combined x/y/z amplitude spectrum, a raw x/y/z waveform chart (window or oscilloscope-style triggered view) and a summary table (dominant frequency, displacement, peak accelerations).
 
 ## Running the app
 
@@ -70,6 +70,6 @@ One row per second, not per sample. Columns: `timestamp_utc`, `total_0Hz` … `t
 ### Files
 
 - `app.py` — Flask app, acquisition and recording threads, signal analysis, all endpoints
-- `templates/index.html` — Single-page UI: Chart.js spectrum bar chart, x/y/z waveform line chart (full-rate `raw` samples of the last 1 s; one symmetric y-axis at ±1.1 × the largest |value| of the three axes), analysis table and recording controls. Both charts and the table update from one `/api/data` poll every 2 s; `/api/recording/status` is polled every 1 s
+- `templates/index.html` — Single-page UI: Chart.js spectrum bar chart, x/y/z waveform line chart from the full-rate `raw` samples, with a Window view (20 ms–1 s) and a Triggered view (3 periods from a rising zero crossing, period measured from zero crossings in JS, least-squares sine fit and % deviation; falls back to 50 ms if intervals vary >10%). Axis checkboxes; symmetric y-axis at ±1.1 × the largest |value| shown, analysis table and recording controls. Both charts and the table update from one `/api/data` poll every 2 s; `/api/recording/status` is polled every 1 s
 - `configure-adxl355.sh` — IIO setup to run after every reboot (needs sudo); also prints the measured interrupt rate
 - `README.md` — Hardware/overlay setup

@@ -86,3 +86,13 @@ Each row summarises one window of data:
 - Older recordings are not directly comparable:
   - up to and including commit `75e7808`: spectrum of the magnitude √(x²+y²+z²), values about half as large, non-zero `total_0Hz`;
   - from `9f74020` up to and including `611d098`: spectrum of the magnitude √(x²+y²+z²). A vibration along a single axis appears at **twice** its true frequency.
+
+# Web interface
+
+- **Spectrum**: the combined x/y/z spectrum described above, 0–500 Hz.
+- **Signal analysis table**: dominant frequency (largest spectrum peak between 5 and 500 Hz), peak acceleration per axis, peak total acceleration, and the displacement amplitude at the dominant frequency, A / (2πf)², with A the spectrum amplitude at that frequency.
+- **Waveform**: the raw x/y/z samples, with two views:
+  - **Window**: the last 20 ms, 50 ms, 100 ms or 1 s. Individual samples are marked as dots when there are few enough to see.
+  - **Triggered**: three periods starting at a rising zero crossing, like an oscilloscope, so the trace stays still between refreshes. It triggers on the shown axis with the largest peak-to-peak value and measures the period from zero crossings over the last second. A dashed least-squares sine fit is drawn over the data, and the deviation from it (RMS of data − fit, relative to the fitted sine's RMS) is shown in %. If the signal has no clear, steady period (zero-crossing intervals varying by more than 10%), it falls back to the last 50 ms.
+  - The axes can be shown or hidden individually. The y-axis is symmetric, at ±1.1 × the largest |value| shown.
+- At 2000 Hz there are 40 samples per period at 50 Hz but only 10 at 200 Hz, and the sensor's ~500 Hz low-pass filter removes higher harmonics. Above ~100 Hz the waveform shape is therefore hard to judge; use the spectrum (harmonics at 2f, 3f …) instead.

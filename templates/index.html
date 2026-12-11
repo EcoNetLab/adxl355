@@ -56,6 +56,51 @@
             box-sizing: border-box;
         }
 
+        .wave-panel {
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+        }
+
+        .wave-panel .chart-container {
+            padding: 0;
+            height: 360px;
+        }
+
+        .wave-controls {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 6px 20px;
+            margin-bottom: 8px;
+            font-size: 14px;
+        }
+
+        .wave-controls fieldset {
+            border: none;
+            padding: 0;
+            margin: 0;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .wave-controls legend {
+            float: left;
+            font-weight: bold;
+            margin-right: 4px;
+        }
+
+        .wave-controls fieldset:disabled {
+            opacity: 0.4;
+        }
+
+        #waveInfo {
+            font-size: 14px;
+            margin-bottom: 8px;
+            min-height: 1.2em;
+        }
+
         .analysis-container {
             flex: 2;
             min-width: 300px;
@@ -143,8 +188,35 @@
                 <canvas id="spectrumChart"></canvas>
             </div>
 
-            <div class="chart-container">
-                <canvas id="timeChart"></canvas>
+            <div class="wave-panel">
+                <div class="wave-controls">
+                    <fieldset>
+                        <legend>View</legend>
+                        <label><input type="radio" name="waveMode" value="window" checked> Window</label>
+                        <label><input type="radio" name="waveMode" value="triggered"> Triggered</label>
+                    </fieldset>
+
+                    <fieldset id="windowControls">
+                        <legend>Window</legend>
+                        <label><input type="radio" name="waveWindow" value="20"> 20 ms</label>
+                        <label><input type="radio" name="waveWindow" value="50" checked> 50 ms</label>
+                        <label><input type="radio" name="waveWindow" value="100"> 100 ms</label>
+                        <label><input type="radio" name="waveWindow" value="1000"> 1 s</label>
+                    </fieldset>
+
+                    <fieldset>
+                        <legend>Axes</legend>
+                        <label><input type="checkbox" name="waveAxis" value="x" checked> X</label>
+                        <label><input type="checkbox" name="waveAxis" value="y" checked> Y</label>
+                        <label><input type="checkbox" name="waveAxis" value="z" checked> Z</label>
+                    </fieldset>
+                </div>
+
+                <div id="waveInfo"></div>
+
+                <div class="chart-container">
+                    <canvas id="timeChart"></canvas>
+                </div>
             </div>
         </div>
 
@@ -399,9 +471,20 @@
             spectrumChart.update("none");
         }
 
-        // x/y/z waveform: full-rate samples of the last second
-        // (result.raw), times relative to the newest sample.
+        // ---------- x/y/z waveform ----------
+        // Uses the full-rate samples of the last second (result.raw),
+        // times relative to the newest sample.
+        //   Window mode:    the last 20 ms ... 1 s.
+        //   Triggered mode: TRIGGER_PERIODS periods starting at a rising zero
+        //                   crossing of one axis, with a least-squares sine
+        //                   fit, so the trace stays still between refreshes.
         const AXIS_COLORS = { x: "#d62728", y: "#2ca02c", z: "#1f77b4" };
+        const TRIGGER_PERIODS = 3;
+        const DOTS_MAX_POINTS = 400;     // show sample dots up to this many
+        const waveInfo = document.getElementById("waveInfo");
+        const windowControls = document.getElementById("windowControls");
+        let lastRaw = null;
+        let sampleRate = 0;
 
         const timeChart = new Chart(
             document.getElementById("timeChart"),
@@ -409,14 +492,25 @@
                 type: "line",
 
                 data: {
-                    datasets: AXES.map(axis => ({
-                        label: axis.toUpperCase(),
-                        data: [],
-                        borderColor: AXIS_COLORS[axis],
-                        backgroundColor: AXIS_COLORS[axis],
-                        borderWidth: 1,
-                        pointRadius: 0
-                    }))
+                    datasets: [
+                        ...AXES.map(axis => ({
+                            label: axis.toUpperCase(),
+                            data: [],
+                            borderColor: AXIS_COLORS[axis],
+                            backgroundColor: AXIS_COLORS[axis],
+                            borderWidth: 1.5,
+                            pointRadius: 0
+                        })),
+                        {
+                            label: "Sine fit",
+                            data: [],
+                            borderColor: "#000",
+                            backgroundColor: "transparent",
+                            borderWidth: 1.5,
+                            borderDash: [6, 4],
+                            pointRadius: 0
+                        }
+                    ]
                 },
 
                 options: {
@@ -428,10 +522,17 @@
                     interaction: { mode: "nearest", intersect: false },
 
                     plugins: {
+                        legend: {
+                            onClick: null,      // axes are chosen with the checkboxes
+                            labels: {
+                                filter: (item, data) =>
+                                    data.datasets[item.datasetIndex].data.length > 0
+                            }
+                        },
                         tooltip: {
                             callbacks: {
                                 title: items =>
-                                    `${items[0].parsed.x.toFixed(3)} s`,
+                                    `${items[0].parsed.x.toFixed(2)} ms`,
                                 label: ctx =>
                                     `${ctx.dataset.label}: ` +
                                     `${ctx.parsed.y.toPrecision(4)} m/s²`
@@ -442,13 +543,8 @@
                     scales: {
                         x: {
                             type: "linear",
-                            min: -TIME_WINDOW_S,
-                            max: 0,
-                            title: {
-                                display: true,
-                                text: "Time relative to newest sample (s)"
-                            },
-                            ticks: { stepSize: 0.1 }
+                            title: { display: true, text: "" },
+                            ticks: { callback: v => Number(v.toFixed(1)) }
                         },
 
                         y: {
@@ -462,28 +558,196 @@
             }
         );
 
-        function updateTimeSeries(result) {
-            const raw = result.raw;
-            let limit = 0;
+        function waveSettings() {
+            const checked = name =>
+                document.querySelector(`input[name="${name}"]:checked`).value;
+            return {
+                mode: checked("waveMode"),
+                windowMs: Number(checked("waveWindow")),
+                axes: [...document.querySelectorAll('input[name="waveAxis"]:checked')]
+                    .map(el => el.value)
+            };
+        }
 
-            AXES.forEach((axis, i) => {
-                const values = raw ? raw[axis] : [];
-                timeChart.data.datasets[i].data = values.map((v, j) => ({
-                    x: raw.t[j],
-                    y: v
-                }));
-                for (const v of values) {
-                    limit = Math.max(limit, Math.abs(v));
+        // Rising zero crossings (linear interpolation) of the mean-removed
+        // signal, with hysteresis so noise cannot retrigger.
+        function risingCrossings(t, v) {
+            const mean = v.reduce((a, b) => a + b, 0) / v.length;
+            const d = v.map(a => a - mean);
+            const hyst = 0.1 * (Math.max(...d) - Math.min(...d)) / 2;
+            const out = [];
+            let armed = false;
+            for (let i = 1; i < d.length; i++) {
+                if (d[i] < -hyst) armed = true;
+                if (armed && d[i - 1] < 0 && d[i] >= 0) {
+                    out.push(t[i - 1] + (-d[i - 1]) / (d[i] - d[i - 1]) * (t[i] - t[i - 1]));
+                    armed = false;
                 }
+            }
+            return out;
+        }
+
+        // Least-squares fit v ≈ a·sin(ωτ) + b·cos(ωτ) + c for known ω.
+        function fitSine(tau, v, omega) {
+            const m = Array.from({ length: 3 }, () => [0, 0, 0, 0]);
+            for (let i = 0; i < tau.length; i++) {
+                const row = [Math.sin(omega * tau[i]), Math.cos(omega * tau[i]), 1];
+                for (let r = 0; r < 3; r++) {
+                    for (let c = 0; c < 3; c++) m[r][c] += row[r] * row[c];
+                    m[r][3] += row[r] * v[i];
+                }
+            }
+            // Gauss-Jordan elimination on the 3×4 normal equations.
+            for (let c = 0; c < 3; c++) {
+                let p = c;
+                for (let r = c + 1; r < 3; r++) {
+                    if (Math.abs(m[r][c]) > Math.abs(m[p][c])) p = r;
+                }
+                [m[c], m[p]] = [m[p], m[c]];
+                if (Math.abs(m[c][c]) < 1e-12) return null;
+                for (let r = 0; r < 3; r++) {
+                    if (r === c) continue;
+                    const f = m[r][c] / m[c][c];
+                    for (let k = c; k < 4; k++) m[r][k] -= f * m[c][k];
+                }
+            }
+            const [a, b, c] = m.map((row, i) => row[3] / row[i]);
+            return { a, b, c, f: tau => a * Math.sin(omega * tau) + b * Math.cos(omega * tau) + c };
+        }
+
+        // Find the trigger: returns null if no clear, steady period.
+        function findTrigger(raw, axes) {
+            // Trigger on the shown axis with the largest peak-to-peak value.
+            let best = null;
+            for (const axis of axes) {
+                const v = raw[axis];
+                const pp = Math.max(...v) - Math.min(...v);
+                if (!best || pp > best.pp) best = { axis, pp };
+            }
+            if (!best || best.pp === 0) return null;
+
+            const crossings = risingCrossings(raw.t, raw[best.axis]);
+            if (crossings.length < TRIGGER_PERIODS + 1) return null;
+
+            const intervals = crossings.slice(1).map((c, i) => c - crossings[i]);
+            const period = (crossings[crossings.length - 1] - crossings[0]) / intervals.length;
+            const spread = Math.max(...intervals.map(d => Math.abs(d - period))) / period;
+            if (spread > 0.1) return null;      // irregular: not a steady periodic signal
+
+            // Latest crossing that still leaves TRIGGER_PERIODS whole periods.
+            const end = raw.t[raw.t.length - 1];
+            const start = [...crossings].reverse()
+                .find(c => c + TRIGGER_PERIODS * period <= end);
+            if (start === undefined) return null;
+
+            return { axis: best.axis, period, start, end: start + TRIGGER_PERIODS * period };
+        }
+
+        function drawWaveform() {
+            const settings = waveSettings();
+            const raw = lastRaw;
+            const datasets = timeChart.data.datasets;
+            const fitSet = datasets[AXES.length];
+            windowControls.disabled = settings.mode === "triggered";
+
+            datasets.forEach(d => { d.data = []; });
+            fitSet.data = [];
+
+            if (!raw || !raw.t.length || !settings.axes.length) {
+                waveInfo.textContent = raw ? "No axis selected." : "Waiting for data...";
+                timeChart.update("none");
+                return;
+            }
+
+            // Decide the displayed span [t0, t1] (seconds, relative to the
+            // newest sample) and the x origin.
+            let trigger = null;
+            let message = "";
+            if (settings.mode === "triggered") {
+                trigger = findTrigger(raw, settings.axes);
+                if (!trigger) {
+                    message = "No clear periodic signal to trigger on, showing the last 50 ms.";
+                }
+            }
+
+            let t0, t1, origin, xTitle;
+            if (trigger) {
+                [t0, t1, origin] = [trigger.start, trigger.end, trigger.start];
+                xTitle = `Time since rising zero crossing of ${trigger.axis.toUpperCase()} (ms)`;
+            } else {
+                const ms = settings.mode === "triggered" ? 50 : settings.windowMs;
+                [t0, t1, origin] = [-ms / 1000, 0, 0];
+                xTitle = "Time relative to newest sample (ms)";
+            }
+
+            const first = raw.t.findIndex(v => v >= t0);
+            let last = raw.t.length - 1;
+            while (last > first && raw.t[last] > t1) last--;
+            const n = last - first + 1;
+            const toMs = tt => (tt - origin) * 1000;
+
+            let limit = 0;
+            AXES.forEach((axis, i) => {
+                if (!settings.axes.includes(axis)) return;
+                const pts = [];
+                for (let j = first; j <= last; j++) {
+                    pts.push({ x: toMs(raw.t[j]), y: raw[axis][j] });
+                    limit = Math.max(limit, Math.abs(raw[axis][j]));
+                }
+                datasets[i].data = pts;
+                datasets[i].pointRadius = n <= DOTS_MAX_POINTS ? 2 : 0;
             });
 
-            // One symmetric y-axis sized to the largest |value| of x, y, z.
+            if (trigger) {
+                const omega = 2 * Math.PI / trigger.period;
+                const tau = raw.t.slice(first, last + 1).map(tt => tt - origin);
+                const v = raw[trigger.axis].slice(first, last + 1);
+                const fit = fitSine(tau, v, omega);
+
+                if (fit) {
+                    const span = t1 - t0;
+                    for (let k = 0; k <= 400; k++) {
+                        const tt = span * k / 400;
+                        fitSet.data.push({ x: tt * 1000, y: fit.f(tt) });
+                    }
+                    // Deviation: RMS of (data − fit) relative to the fitted
+                    // sine's RMS (amplitude/√2).
+                    let sq = 0;
+                    tau.forEach((tt, i) => { sq += (v[i] - fit.f(tt)) ** 2; });
+                    const amp = Math.hypot(fit.a, fit.b);
+                    const deviation = Math.sqrt(sq / tau.length) / (amp / Math.SQRT2) * 100;
+                    message =
+                        `Triggered on ${trigger.axis.toUpperCase()}: ` +
+                        `${(1 / trigger.period).toFixed(2)} Hz, ` +
+                        `${(1000 * trigger.period).toFixed(2)} ms/period, ` +
+                        `${Math.round(trigger.period * sampleRate)} samples/period | ` +
+                        `Sine fit amplitude ${amp.toPrecision(3)} m/s², ` +
+                        `deviation from sine ${deviation.toFixed(1)} % (RMS)`;
+                }
+            }
+
+            waveInfo.textContent = message;
+
             limit = limit > 0 ? limit * 1.1 : 1;
             timeChart.options.scales.y.min = -limit;
             timeChart.options.scales.y.max = limit;
+            timeChart.options.scales.x.min = toMs(t0);
+            timeChart.options.scales.x.max = toMs(t1);
+            timeChart.options.scales.x.title.text = xTitle;
 
             timeChart.update("none");
         }
+
+        function updateTimeSeries(result) {
+            lastRaw = result.raw;
+            sampleRate = result.sample_rate;
+            drawWaveform();
+        }
+
+        // Redraw immediately when a control changes, without waiting for
+        // the next refresh.
+        document.querySelectorAll(".wave-controls input")
+            .forEach(el => el.addEventListener("change", drawWaveform));
 
         async function updateAnalysis() {
             try {

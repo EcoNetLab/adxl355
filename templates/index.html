@@ -39,10 +39,16 @@
             width: 100%;
         }
 
-        .chart-container {
-            position: relative;
+        .charts {
             flex: 3;
             min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 24px;
+        }
+
+        .chart-container {
+            position: relative;
             height: 400px;
             background: white;
             padding: 20px;
@@ -60,7 +66,7 @@
                 flex-direction: column;
             }
 
-            .chart-container,
+            .charts,
             .analysis-container {
                 width: 100%;
                 flex: auto;
@@ -132,8 +138,14 @@
     </div>
 
     <div class="dashboard">
-        <div class="chart-container">
-            <canvas id="spectrumChart"></canvas>
+        <div class="charts">
+            <div class="chart-container">
+                <canvas id="spectrumChart"></canvas>
+            </div>
+
+            <div class="chart-container">
+                <canvas id="timeChart"></canvas>
+            </div>
         </div>
 
         <div class="analysis-container">
@@ -192,7 +204,8 @@
 
     <script>
         const G = 9.80665;
-        const UPDATE_INTERVAL_MS = 2000;   // bar plot + table refresh
+        const UPDATE_INTERVAL_MS = 2000;   // charts + table refresh
+        const TIME_WINDOW_S = 1;           // x/y/z chart: last second
 
         const statusElement = document.getElementById("status");
         const recordingStatus =
@@ -203,7 +216,7 @@
         const downloadButton =
             document.getElementById("downloadButton");
 
-        const chart = new Chart(
+        const spectrumChart = new Chart(
             document.getElementById("spectrumChart"),
             {
                 type: "bar",
@@ -376,14 +389,100 @@
         function updateSpectrum(analysis) {
             const spectrum = analysis ? analysis.spectrum : null;
 
-            chart.data.datasets[0].data = spectrum
+            spectrumChart.data.datasets[0].data = spectrum
                 ? spectrum.frequencies.map((f, i) => ({
                     x: f,
                     y: spectrum.magnitudes[i]
                 }))
                 : [];
 
-            chart.update("none");
+            spectrumChart.update("none");
+        }
+
+        // x/y/z waveform: full-rate samples of the last second
+        // (result.raw), times relative to the newest sample.
+        const AXIS_COLORS = { x: "#d62728", y: "#2ca02c", z: "#1f77b4" };
+
+        const timeChart = new Chart(
+            document.getElementById("timeChart"),
+            {
+                type: "line",
+
+                data: {
+                    datasets: AXES.map(axis => ({
+                        label: axis.toUpperCase(),
+                        data: [],
+                        borderColor: AXIS_COLORS[axis],
+                        backgroundColor: AXIS_COLORS[axis],
+                        borderWidth: 1,
+                        pointRadius: 0
+                    }))
+                },
+
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    animation: false,
+                    parsing: false,
+
+                    interaction: { mode: "nearest", intersect: false },
+
+                    plugins: {
+                        tooltip: {
+                            callbacks: {
+                                title: items =>
+                                    `${items[0].parsed.x.toFixed(3)} s`,
+                                label: ctx =>
+                                    `${ctx.dataset.label}: ` +
+                                    `${ctx.parsed.y.toPrecision(4)} m/s²`
+                            }
+                        }
+                    },
+
+                    scales: {
+                        x: {
+                            type: "linear",
+                            min: -TIME_WINDOW_S,
+                            max: 0,
+                            title: {
+                                display: true,
+                                text: "Time relative to newest sample (s)"
+                            },
+                            ticks: { stepSize: 0.1 }
+                        },
+
+                        y: {
+                            title: {
+                                display: true,
+                                text: "Acceleration (m/s²)"
+                            }
+                        }
+                    }
+                }
+            }
+        );
+
+        function updateTimeSeries(result) {
+            const raw = result.raw;
+            let limit = 0;
+
+            AXES.forEach((axis, i) => {
+                const values = raw ? raw[axis] : [];
+                timeChart.data.datasets[i].data = values.map((v, j) => ({
+                    x: raw.t[j],
+                    y: v
+                }));
+                for (const v of values) {
+                    limit = Math.max(limit, Math.abs(v));
+                }
+            });
+
+            // One symmetric y-axis sized to the largest |value| of x, y, z.
+            limit = limit > 0 ? limit * 1.1 : 1;
+            timeChart.options.scales.y.min = -limit;
+            timeChart.options.scales.y.max = limit;
+
+            timeChart.update("none");
         }
 
         async function updateAnalysis() {
@@ -392,6 +491,7 @@
 
                 updateAnalysisTable(result.analysis);
                 updateSpectrum(result.analysis);
+                updateTimeSeries(result);
 
                 const bins = result.analysis && result.analysis.spectrum
                     ? result.analysis.spectrum.frequencies.length : 0;
@@ -409,7 +509,7 @@
             }
         }
 
-        // Initialize the controls, spectrum and table.
+        // Initialize the controls, charts and table.
         refreshRecordingState();
         updateAnalysis();
 

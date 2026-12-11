@@ -61,7 +61,7 @@ One row per second, not per sample. Columns: `timestamp_utc`, `total_0Hz` … `t
 | Route | Purpose |
 |---|---|
 | `/` | UI |
-| `/api/data` | Analysis (spectrum, frequency, disp_mm, extreme_ms2, total_max_ms2) + decimated x/y/z time series |
+| `/api/data` | Analysis (spectrum, frequency, disp_mm, extreme_ms2, total_max_ms2); `raw`: full-rate x/y/z of the last `SPECTRUM_N` samples (1 s), `t` relative to the newest sample, rounded to 1e-6 (~100 KB per response); `timestamps`/`x`/`y`/`z`: 2 s min/max-decimated series (currently unused by the UI) |
 | `/api/stats` | Sample count, dropped samples, measured rate, acquisition error |
 | `/api/recording/{start,stop,status}` | Recording control |
 | `/download` | CSV download |
@@ -69,10 +69,6 @@ One row per second, not per sample. Columns: `timestamp_utc`, `total_0Hz` … `t
 ### Files
 
 - `app.py` — Flask app, acquisition and recording threads, signal analysis, all endpoints
-- `templates/index.html` — Single-page UI: Chart.js bar chart of the spectrum + analysis table + recording controls; polls `/api/data` every 2 s and `/api/recording/status` every 1 s
+- `templates/index.html` — Single-page UI: Chart.js spectrum bar chart, x/y/z waveform line chart (full-rate `raw` samples of the last 1 s; one symmetric y-axis at ±1.1 × the largest |value| of the three axes), analysis table and recording controls. Both charts and the table update from one `/api/data` poll every 2 s; `/api/recording/status` is polled every 1 s
 - `configure-adxl355.sh` — IIO setup to run after every reboot (needs sudo); also prints the measured interrupt rate
 - `README.md` — Hardware/overlay setup
-
-### Planned
-
-- **Time-series plot of x/y/z**: the UI currently shows only the spectrum, but `/api/data` already returns decimated x/y/z (`timestamps`, `x`, `y`, `z`; min/max pairs per 20 ms bucket from `decimate_minmax`). Keep this part of the response — a future UI addition will plot it as a line chart alongside the spectrum.

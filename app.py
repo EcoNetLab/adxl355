@@ -438,11 +438,25 @@ def get_data():
 
     plot_t, (px, py, pz) = decimate_minmax(t, [x, y, z])
 
+    # Full-rate samples of the last second (the spectrum's window), for
+    # plotting the waveform. Times are relative to the newest sample;
+    # rounding (1 µs, 1e-6 m/s², below one LSB) keeps the JSON small.
+    raw = None
+    if len(t):
+        n = SPECTRUM_N
+        raw = {
+            "t": np.round(t[-n:] - t[-1], 6).tolist(),
+            "x": np.round(x[-n:], 6).tolist(),
+            "y": np.round(y[-n:], 6).tolist(),
+            "z": np.round(z[-n:], 6).tolist(),
+        }
+
     return jsonify({
         "timestamps": plot_t,
         "x": px,
         "y": py,
         "z": pz,
+        "raw": raw,
         "analysis": analysis,
         "sample_rate": SAMPLE_RATE,
     })
